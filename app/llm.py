@@ -33,6 +33,13 @@ SYSTEM = (
     "confirm_yes / confirm_no = answers yes/no to a confirmation question. off_topic = unrelated to the delivery."
 )
 
+GENERAL_SYSTEM = (
+    "You are a concise customer-support assistant for a failed parcel delivery in India. "
+    "Answer the customer's simple general question in the same language and script when possible, in at most two short sentences. "
+    "Do not claim to be a human, do not make delivery, refund, discount, payment or timing promises, and do not ask for personal data. "
+    "After answering, briefly say you can help with the delivery and ask for a delivery day and time. Reply with plain text only."
+)
+
 
 async def classify(masked_text: str, context: dict, conversation_id: str | None = None) -> dict | None:
     if not settings.llm_enabled:
@@ -63,6 +70,34 @@ async def classify(masked_text: str, context: dict, conversation_id: str | None 
         return out
     except Exception as e:  # never let the fallback break a conversation
         log.warning("LLM classify failed: %s", type(e).__name__)
+        return None
+
+
+async def answer_general(masked_text: str, context: dict, conversation_id: str | None = None) -> str | None:
+    if not settings.llm_enabled:
+        return None
+    user = json.dumps({"failure_reason": context.get("reason"), "message": masked_text}, ensure_ascii=False)
+    body = {
+        "model": settings.llm_model,
+        "temperature": 0.2,
+        "max_tokens": 120,
+        "messages": [{"role": "system", "content": GENERAL_SYSTEM}, {"role": "user", "content": user}],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as c:
+            r = await c.post(
+                f"{settings.llm_base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+                json=body,
+            )
+        r.raise_for_status()
+        data = r.json()
+        usage = data.get("usage") or {}
+        _record_usage(conversation_id, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+        content = data["choices"][0]["message"]["content"]
+        return content.strip()[:500] or None
+    except Exception as e:  # never let the fallback break a conversation
+        log.warning("LLM general reply failed: %s", type(e).__name__)
         return None
 
 
