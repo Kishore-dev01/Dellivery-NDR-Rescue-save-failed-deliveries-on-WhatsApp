@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.update({
     "EVAL_HOOKS_ENABLED": "true", "BACKGROUND_TASKS": "false", "DB_PATH": ":memory:",
     "TMS_BACKOFF_BASE": "0.001", "TMS_BACKOFF_CAP": "0.002", "TMS_RATE_PER_MIN": "1000000", "TMS_BURST": "100000",
-    "TMS_MAX_RETRIES": "8", "LLM_API_KEY": "", "OPENAI_API_KEY": "", "OPS_TOKEN": "", "OPT_OUT_SCOPE": "customer",
+    "TMS_MAX_RETRIES": "8", "LLM_API_KEY": "", "OPENAI_API_KEY": "", "OPENROUTER_API_KEY": "", "OPS_TOKEN": "", "OPT_OUT_SCOPE": "customer",
 })
 
 from app import clock  # noqa: E402
