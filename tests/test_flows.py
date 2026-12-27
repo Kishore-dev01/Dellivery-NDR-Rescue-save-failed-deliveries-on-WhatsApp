@@ -96,6 +96,16 @@ def test_address_without_landmark_asks_once_then_confirms(chat):
     assert chat.shipment["address"]["line1"] == "House 22, Lake View Road"
 
 
+def test_address_confirmation_uses_city_from_new_address(chat):
+    chat.start("ADDRESS_ISSUE")
+    chat.say("12, 1st cross, Jain street, Bangalore - 506066")
+    r = chat.say("near HDFC ATM")
+    assert "Bangalore" in r[0] and "Chennai" not in r[0]
+    r = chat.say("yes")
+    assert "address" in r[0].lower()
+    assert chat.shipment["address"]["city"] == "Bangalore"
+
+
 def test_refusal_confirms_then_rto(chat):
     chat.start("CUSTOMER_REFUSED")
     r = chat.say("I never ordered this. Cancel it.")
