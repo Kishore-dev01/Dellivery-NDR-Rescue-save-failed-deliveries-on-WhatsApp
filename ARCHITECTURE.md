@@ -12,7 +12,7 @@ flowchart LR
     ING["Ingestion: poller + webhook, dedupe by ndr_id"]
     ORCH["Agent orchestrator (state machine)"]
     NLU["Deterministic multilingual NLU (EN / Hinglish / HI / TA)"]
-    LLM["Optional LLM classifier (masked text only)"]
+    LLM["LLM-first understanding (OpenRouter, masked text only)"]
     COPY["Templated copy (4 languages) + outbound promise filter"]
     WB["Write-back service: idempotency keys + ledger"]
     CLI["TMS client: token bucket, retries, Retry-After, pagination"]
@@ -28,8 +28,8 @@ flowchart LR
   ING --> ORCH
   EVAL --> ORCH
   CUST <--> ORCH
-  ORCH --> NLU
-  NLU -. "nothing actionable" .-> LLM
+  ORCH --> LLM
+  ORCH -. "AI unavailable" .-> NLU
   ORCH --> COPY
   ORCH --> WB --> CLI --> W
   ORCH --> CLI --> PIN
@@ -45,8 +45,8 @@ flowchart LR
 
 1. `POST /api/eval/conversations/{id}/messages` (or the web chat) → `agent.handle_customer_message`, serialised per conversation by an asyncio lock.
 2. `nlu.parse` extracts language, opt-out, abuse, discount/refund bait, refusal, prepaid, day/slot (relative days, weekdays, dates, "5 baje", negation), and address parts (line1, landmark, pincode, malformed pincode).
-3. Priority order: **STOP > human takeover > abuse > ask-for-human > promise bait > off-topic > action**. This is why "stop wasting my time, idiots" closes politely instead of opting out, while "stop bhejna band karo" opts out.
-4. If nothing is actionable and an LLM is configured, the *masked* text is classified into a fixed intent schema. The LLM never writes customer-facing text.
+3. **AI first:** when an LLM is configured, the *masked* message, the conversation state and the last 6 (masked) messages go to the LLM, which returns the intent, day/slot and a reply. The AI's intent replaces the rules' intent. Exact pincodes and house numbers still come from step 2 (the AI only sees them masked), and STOP from the rules is always honoured. The rules take over for the whole message if the AI fails: API error, rate limit (429), timeout, token-limit cut-off or invalid JSON.
+4. Priority order: **STOP > human takeover > abuse > ask-for-human > promise bait > general question / small talk > action**. General questions and clarifications get the AI's reply (name placeholder restored, promise filter applied, rejected if it still contains a masked value). Everything that changes the shipment uses templated copy, so the confirmation matches exactly what is written to the TMS.
 5. Slot filling: collect the missing pieces, validate locally (window, Sunday, slot already passed, pincode format, TMS serviceability), then **read back and ask for YES**.
 6. On YES → `writeback.execute` → TMS write with `Idempotency-Key: ndr-rescue:{awb}:{ndr_id}:{action}` → the outcome is recorded → the confirmation is sent in the customer's language and script.
 7. The HTTP response returns only after the write-back finished (eval contract).
@@ -82,7 +82,7 @@ A human takeover (`mode=human`) silences the bot in any state. Late replies re-o
 - `ndrs` raw NDR payload (PII stays in our DB only), keyed by tenant + ndr_id.
 - `conversations` state, stage, draft (slot-filling), outcome, timers, mode (bot/human), customer token.
 - `messages` every inbound/outbound message, with sender (customer/bot/agent).
-- `events` **per-shipment timeline** (M4): NDR_RECEIVED, CUSTOMER_CONTACTED, CUSTOMER_MESSAGE (intents only, no text), PINCODE_CHECKED/REJECTED, CONFIRMATION_REQUESTED, CUSTOMER_CONFIRMED, TMS_WRITE_REQUESTED / SUCCEEDED (attempts, replay flag) / DEFERRED / REJECTED, OUTCOME_RECORDED, REMINDER_SENT, HANDED_TO_OPS, HUMAN_TAKEOVER, OPTED_OUT, CLOSED_POLITELY, LLM_CLASSIFIED... The console merges this with the TMS's own timeline.
+- `events` **per-shipment timeline** (M4): NDR_RECEIVED, CUSTOMER_CONTACTED, CUSTOMER_MESSAGE (intents only, no text), PINCODE_CHECKED/REJECTED, CONFIRMATION_REQUESTED, CUSTOMER_CONFIRMED, TMS_WRITE_REQUESTED / SUCCEEDED (attempts, replay flag) / DEFERRED / REJECTED, OUTCOME_RECORDED, REMINDER_SENT, HANDED_TO_OPS, HUMAN_TAKEOVER, OPTED_OUT, CLOSED_POLITELY, LLM_UNDERSTOOD / LLM_FALLBACK_TO_RULES... The console merges this with the TMS's own timeline.
 - `tms_writes` write ledger: idempotency key, payload, status, attempts.
 - `optouts` suppression list (per tenant; `awb:` and hashed `phone:` keys).
 - `llm_usage` tokens and ₹ cost per call, feeding cost per rescued shipment.
@@ -100,13 +100,17 @@ Tenancy: every TMS API key is a tenant (`t_` + sha256 prefix). The eval hooks br
 
 Language is detected per message: script first (Tamil / Devanagari), then Hinglish markers for Roman script. The reply language follows the customer's latest message. Signal-free messages ("STOP", "641012", "ok") keep the current language. The opener uses the NDR's `preferred_language`, or else infers from the city (Tamil Nadu → Tamil, Hindi belt → Hinglish), or else English. Dates and slots are localised (`செவ்வாய், 29 டிசம்பர்`, `सुबह (9-12 बजे)`).
 
-## Why deterministic first, LLM second
+## Why AI first, rules as the safety net
 
-The 300 samples show that intents are a small closed set and that the hard parts are dates, negation, pincodes and safety. Rules are exact, free, sub-millisecond and testable: 300/300 on the gold set, ₹0.52 per rescue. An LLM adds cost, latency and a promise/PII risk. It is therefore a fallback for genuinely unclear messages, it only returns a fixed JSON schema, and it is optional (`LLM_API_KEY`).
+The AI understands free-form, mixed-language messages and answers general questions naturally, instead of replying "I can only help with your delivery". The rules stay in charge of what must be exact or compliant: absolute dates, pincodes and house numbers (never sent to the AI unmasked), STOP, and the templated read-back/confirmation of every TMS write. If the AI is unavailable (for example the OpenRouter free tier's daily limit), every message is still handled by the rules (300/300 on the gold set). With OpenRouter, reasoning is disabled per request (`reasoning.enabled=false`) because `openrouter/free` often routes to reasoning models that otherwise use the whole token budget on hidden thinking.
+
+## Deployment
+
+The live demo runs on Render ([render.yaml](render.yaml)) as a single free Docker web service: FastAPI behind uvicorn, SQLite on local disk, and the in-process scheduler, with `TMS_FAKE=true` so anyone can simulate NDRs without a TMS key. A long-lived single process suits this design. The asyncio locks per conversation, the token bucket, the background retrier and the fake TMS all live in memory, so every request has to reach the same instance. Free instances sleep after about 15 minutes idle, and the disk resets on redeploy, which is fine for a pilot demo.
 
 ## Scaling path (beyond the pilot)
 
-The current shape is a single container: SQLite plus an in-process scheduler, which is right for a 5-day pilot and a free-tier host. For 2,000 brands:
+The current shape is a single container: SQLite plus an in-process scheduler. That's right for a 5-day pilot on a free-tier host. To scale to 2,000 brands:
 1. Postgres (the schema ports 1:1) and the ledger with a unique index on the idempotency key.
 2. The scheduler, poller and pending-write retrier move to a worker with a queue (e.g. Redis/SQS). Per-key rate limiting moves to Redis.
 3. A real WhatsApp BSP adapter (templates for the opener and reminder, free-form within the 24h window). The web chat stays for testing.
