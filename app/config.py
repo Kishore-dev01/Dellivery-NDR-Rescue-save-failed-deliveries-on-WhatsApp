@@ -72,6 +72,8 @@ class Settings:
     llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "openrouter/free"))
     llm_usd_per_m_input: float = field(default_factory=lambda: _float("LLM_USD_PER_M_INPUT", 0.0))
     llm_usd_per_m_output: float = field(default_factory=lambda: _float("LLM_USD_PER_M_OUTPUT", 0.0))
+    llm_max_tokens: int = field(default_factory=lambda: _int("LLM_MAX_TOKENS", 1500))
+    llm_timeout_s: float = field(default_factory=lambda: _float("LLM_TIMEOUT_S", 20.0))
     usd_inr: float = field(default_factory=lambda: _float("USD_INR", 86.0))
     # Cost of one outbound WhatsApp utility message (INR). Web chat is free, so this models the real channel.
     msg_cost_inr: float = field(default_factory=lambda: _float("MSG_COST_INR", 0.115))
