@@ -66,3 +66,41 @@ def test_llm_failure_falls_back_to_redirect(chat, monkeypatch):
     r = chat.say("hmm whatever you think")
     assert chat.ndr["awb"] in r[0]
     asyncio.run(asyncio.sleep(0))
+
+
+def _fake_ai(monkeypatch, answer: dict | str, finish_reason: str = "stop") -> list:
+    from app.config import settings
+
+    calls = []
+    content = answer if isinstance(answer, str) else json.dumps(answer)
+
+    async def fake_post(self, url, headers=None, json=None, **kw):
+        calls.append(json)
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
+                                         "usage": {"prompt_tokens": 300, "completion_tokens": 40}}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(settings, "llm_api_key", "sk-test")
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    return calls
+
+
+def test_ai_answers_general_questions_first(chat, monkeypatch):
+    reply = "Hi [NAME], yes, I'm an AI assistant for Wakefit delivery. Which day and time suit you?"
+    calls = _fake_ai(monkeypatch, {"intent": "general", "day_offset": None, "weekday": None, "slot": None, "reply": reply})
+    chat.start()
+    assert chat.say("are u ai") == [reply.replace("[NAME]", "Ravi")]
+    assert len(calls) == 1 and chat.writes() == []
+
+
+def test_rules_take_over_when_ai_hits_token_limit(chat, monkeypatch):
+    _fake_ai(monkeypatch, '{"intent": "gene', finish_reason="length")
+    chat.start()
+    r = chat.say("tomorrow evening")
+    assert "evening" in r[0] and "YES" in r[0]
+
+
+def test_unsafe_ai_reply_is_never_sent(chat, monkeypatch):
+    _fake_ai(monkeypatch, {"intent": "general", "reply": "Sure, we will give you a 20% discount!"})
+    chat.start()
+    r = chat.say("can you do something for me")
+    assert "discount" not in r[0] and chat.ndr["awb"] in r[0]
