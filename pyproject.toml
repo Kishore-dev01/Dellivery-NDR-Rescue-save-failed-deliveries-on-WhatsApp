@@ -1,0 +1,32 @@
+[project]
+name = "dellivery-ndr-rescue"
+version = "1.0.0"
+description = "AI agent that rescues failed COD deliveries (NDRs) over chat and writes outcomes back to the TMS"
+requires-python = ">=3.11"
+# Keep in sync with requirements.txt (Vercel installs from here when [project] exists).
+dependencies = [
+    "fastapi==0.168.5",
+    "uvicorn[standard]==0.58.0",
+    "httpx==0.29.0",
+    "pydantic==2.14.4",
+    "python-dotenv==1.2.5",
+]
+
+[tool.vercel]
+entrypoint = "app.main:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E501", "B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "eval", "conftest"]

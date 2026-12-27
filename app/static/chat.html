@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delivery support</title>
+<style>
+  :root { --green:#075e54; --teal:#128c7e; --out:#dcf8c6; --bg:#ece5dd; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; font-family: -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif; }
+  body { display:flex; justify-content:center; background:#d1d7db; }
+  .app { width:100%; max-width:480px; height:100%; display:flex; flex-direction:column; background:var(--bg); box-shadow:0 0 20px rgba(0,0,0,.15); }
+  header { background:var(--green); color:#fff; display:flex; align-items:center; gap:12px; padding:10px 14px; }
+  .avatar { width:40px; height:40px; border-radius:50%; background:#25d366; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:18px; }
+  header .t { font-weight:600; } header .s { font-size:12px; opacity:.85; }
+  #msgs { flex:1; overflow-y:auto; padding:12px 10px; background-image: radial-gradient(rgba(0,0,0,.03) 1px, transparent 1px); background-size: 16px 16px; }
+  .row { display:flex; margin:4px 0; } .row.me { justify-content:flex-end; }
+  .bubble { max-width:82%; padding:7px 9px 4px; border-radius:8px; font-size:14.5px; line-height:1.35; white-space:pre-wrap; word-wrap:break-word; box-shadow:0 1px .5px rgba(0,0,0,.13); background:#fff; }
+  .me .bubble { background:var(--out); }
+  .bubble .meta { font-size:11px; color:#667781; text-align:right; margin-top:2px; }
+  .bubble .who { font-size:11.5px; font-weight:600; color:var(--teal); margin-bottom:2px; }
+  .bubble a { color:#027eb5; }
+  .day { text-align:center; margin:8px 0; } .day span { background:#e1f2fb; font-size:12px; padding:4px 10px; border-radius:8px; color:#54656f; }
+  footer { display:flex; gap:8px; padding:8px; background:#f0f2f5; }
+  footer input { flex:1; border:none; border-radius:20px; padding:11px 14px; font-size:15px; outline:none; }
+  footer button { width:44px; height:44px; border-radius:50%; border:none; background:var(--teal); color:#fff; font-size:18px; cursor:pointer; }
+  footer button:disabled { opacity:.5; }
+  .typing { font-size:12px; color:#667781; padding:0 14px 6px; min-height:18px; }
+  .banner { background:#fff3cd; color:#664d03; font-size:12.5px; padding:6px 12px; text-align:center; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; padding:0 8px 6px; }
+  .chips button { border:1px solid #c9d1d6; background:#fff; border-radius:16px; padding:5px 10px; font-size:12.5px; cursor:pointer; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="avatar" id="av">D</div>
+    <div><div class="t" id="brand">Delivery support</div><div class="s" id="sub">online</div></div>
+  </header>
+  <div id="banner"></div>
+  <div id="msgs"></div>
+  <div class="typing" id="typing"></div>
+  <div class="chips" id="chips"></div>
+  <footer>
+    <input id="inp" placeholder="Type a message" autocomplete="off" maxlength="1000">
+    <button id="send" title="Send">&#10148;</button>
+  </footer>
+</div>
+<script>
+const id = location.pathname.split("/").pop();
+const token = new URLSearchParams(location.search).get("t") || "";
+const msgs = document.getElementById("msgs");
+let lastId = 0, busy = false;
+
+function esc(s){ return s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function linkify(s){ return esc(s).replace(/(https?:\/\/[^\s)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
+function time(iso){ const d = iso ? new Date(iso) : new Date(); return d.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}); }
+
+function add(m){
+  const row = document.createElement("div");
+  row.className = "row" + (m.from === "me" ? " me" : "") + (m.id ? "" : " pending");
+  const who = m.from === "agent" ? '<div class="who">Delivery team</div>' : "";
+  const ticks = m.from === "me" ? ' <span style="color:#53bdeb">&#10003;&#10003;</span>' : "";
+  row.innerHTML = `<div class="bubble">${who}${linkify(m.text)}<div class="meta">${time(m.at)}${ticks}</div></div>`;
+  msgs.appendChild(row);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+async function refresh(){
+  const r = await fetch(`/api/chat/${id}?t=${encodeURIComponent(token)}&after=${lastId}`);
+  if (!r.ok) { document.getElementById("banner").innerHTML = '<div class="banner">This chat link is invalid or has expired.</div>'; return; }
+  const d = await r.json();
+  document.getElementById("brand").textContent = d.brand + " delivery";
+  document.getElementById("av").textContent = (d.brand || "D")[0];
+  document.getElementById("sub").textContent = "AWB " + d.awb;
+  d.messages.forEach(m => { add(m); lastId = Math.max(lastId, m.id); });
+  const closed = ["opted_out"].includes(d.status);
+  document.getElementById("banner").innerHTML = closed ? '<div class="banner">You have opted out. We will not message you again.</div>' : "";
+}
+
+const queue = [];
+async function send(text){
+  text = (text || "").trim();
+  if (!text) return;
+  document.getElementById("inp").value = "";
+  add({from:"me", text});  // optimistic echo; the server copy replaces it on refresh
+  queue.push(text);
+  if (busy) return;
+  busy = true; document.getElementById("typing").textContent = "typing…";
+  try {
+    while (queue.length) {
+      const next = queue.shift();
+      await fetch(`/api/chat/${id}/messages?t=${encodeURIComponent(token)}`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({text: next})});
+    }
+  } finally {
+    busy = false; document.getElementById("typing").textContent = "";
+    msgs.querySelectorAll(".pending").forEach(e => e.remove());
+    await refresh();
+  }
+}
+
+document.getElementById("send").onclick = () => send(document.getElementById("inp").value);
+document.getElementById("inp").addEventListener("keydown", e => { if (e.key === "Enter") send(e.target.value); });
+const chips = ["Kal subah aa jao", "Tomorrow evening", "Yes", "Pay online", "STOP"];
+document.getElementById("chips").innerHTML = chips.map(c => `<button>${c}</button>`).join("");
+document.querySelectorAll("#chips button").forEach(b => b.onclick = () => send(b.textContent));
+refresh(); setInterval(() => { if (!busy) refresh(); }, 2500);
+</script>
+</body>
+</html>

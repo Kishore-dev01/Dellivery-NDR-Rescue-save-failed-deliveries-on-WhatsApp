@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NDR Rescue · Ops console</title>
+<link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">📦 Dellivery <b>NDR Rescue</b> <span class="muted">ops console</span></div>
+  <div class="top-actions">
+    <select id="tenant" title="TMS tenant"></select>
+    <button id="btnConnect" class="ghost">Connect TMS</button>
+    <button id="btnSim">+ Simulate NDR</button>
+    <button id="btnPoll" class="ghost" title="Pull new NDRs from the TMS feed">Poll TMS</button>
+    <button id="btnRemind" class="ghost" title="Skip the reminder timer for the selected conversation (demo of no-reply path)">Fast-forward reminder</button>
+    <span id="live" class="live">● live</span>
+  </div>
+</header>
+
+<section id="metrics" class="metrics"></section>
+
+<main class="layout">
+  <aside class="list-pane">
+    <div class="filters">
+      <input id="q" placeholder="Search AWB / conversation">
+      <div class="frow">
+        <select id="fStatus"><option value="">All statuses</option>
+          <option>awaiting_customer</option><option>in_progress</option><option>awaiting_confirmation</option>
+          <option>writeback_pending</option><option>resolved</option><option>needs_ops</option><option>closed</option><option>opted_out</option></select>
+        <select id="fReason"><option value="">All reasons</option>
+          <option>CUSTOMER_NOT_REACHABLE</option><option>ADDRESS_ISSUE</option><option>FUTURE_DELIVERY_REQUESTED</option><option>CUSTOMER_REFUSED</option><option>COD_NOT_READY</option></select>
+      </div>
+      <div class="frow">
+        <select id="fLang"><option value="">All languages</option><option value="en">English</option><option value="hinglish">Hinglish</option><option value="hi">Hindi</option><option value="ta">Tamil</option></select>
+        <select id="fMode"><option value="">Bot + human</option><option value="bot">Bot</option><option value="human">Human</option></select>
+      </div>
+      <div class="frow"><select id="fBrand"><option value="">All brands</option></select>
+        <label class="chk"><input type="checkbox" id="fAttn"> Needs attention</label></div>
+    </div>
+    <div id="count" class="muted small"></div>
+    <ul id="list" class="list"></ul>
+  </aside>
+
+  <section class="chat-pane">
+    <div id="empty" class="empty">Select a conversation, or click <b>+ Simulate NDR</b> to start one.</div>
+    <div id="conv" class="hidden">
+      <div class="conv-head">
+        <div><div id="cTitle" class="title"></div><div id="cSub" class="muted small"></div></div>
+        <div class="conv-actions">
+          <a id="cCustomer" target="_blank" class="btnlink">Open customer chat ↗</a>
+          <button id="btnTake">Take over</button>
+          <button id="btnRelease" class="ghost">Hand back to bot</button>
+          <button id="btnClose" class="ghost danger">Close</button>
+        </div>
+      </div>
+      <div id="msgs" class="msgs"></div>
+      <div id="warn" class="warn hidden"></div>
+      <div class="composer">
+        <input id="agentText" placeholder="Reply as the NDR desk (takes over from the bot)…" maxlength="1000">
+        <button id="btnSend">Send</button>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side-pane">
+    <div id="side" class="hidden">
+      <h3>Shipment</h3>
+      <div id="ship" class="kv"></div>
+      <h3>Outcome</h3>
+      <div id="outcome" class="kv"></div>
+      <details class="manual"><summary>Manual write-back (idempotent)</summary>
+        <div class="frow"><input type="date" id="mDate"><select id="mSlot"><option>morning</option><option>afternoon</option><option>evening</option></select><button data-act="reattempt">Re-attempt</button></div>
+        <div class="frow"><input id="mLine1" placeholder="House no, street"><input id="mLandmark" placeholder="Landmark"></div>
+        <div class="frow"><input id="mPin" placeholder="Pincode" maxlength="6"><button data-act="address_update">Update address</button></div>
+        <div class="frow"><button data-act="prepaid" class="ghost">Switch to prepaid</button><button data-act="rto" class="ghost danger">Confirm RTO</button></div>
+        <div id="mResult" class="small muted"></div>
+      </details>
+      <h3>Timeline <button id="btnTms" class="ghost tiny">Load TMS view</button></h3>
+      <div id="tmsView" class="small"></div>
+      <ol id="timeline" class="timeline"></ol>
+      <h3>TMS write ledger</h3>
+      <div id="writes" class="small"></div>
+    </div>
+  </aside>
+</main>
+
+<dialog id="dlgSim">
+  <form method="dialog" id="simForm">
+    <h3>Simulate an NDR</h3>
+    <p class="muted small">Creates a fresh NDR in the TMS sandbox (or uses an existing AWB) and sends the opener.</p>
+    <label>Existing AWB (optional) <input name="awb" placeholder="DLV…"></label>
+    <label>Reason <select name="reason_code">
+      <option>CUSTOMER_NOT_REACHABLE</option><option>ADDRESS_ISSUE</option><option>FUTURE_DELIVERY_REQUESTED</option><option>CUSTOMER_REFUSED</option><option>COD_NOT_READY</option></select></label>
+    <label>Preferred language <select name="language"><option value="">(unknown)</option><option value="en">English</option><option value="hi">Hindi</option><option value="ta">Tamil</option></select></label>
+    <label>Customer name <input name="customer_name" value="Priya Sharma"></label>
+    <menu><button value="cancel" class="ghost">Cancel</button><button value="ok" id="simGo">Start conversation</button></menu>
+  </form>
+</dialog>
+
+<dialog id="dlgConnect">
+  <form method="dialog">
+    <h3>Connect a TMS tenant</h3>
+    <p class="muted small">Paste a TMS sandbox API key, or leave blank to create a fresh sandbox tenant.</p>
+    <label>API key <input id="connKey" placeholder="tms_…"></label>
+    <menu><button value="cancel" class="ghost">Cancel</button><button value="ok" id="connGo">Connect</button></menu>
+  </form>
+</dialog>
+
+<script src="/static/console.js"></script>
+</body>
+</html>

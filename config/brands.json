@@ -1,0 +1,16 @@
+{
+  "_comment": "Per-brand behaviour. Keys under 'default' apply to every brand unless overridden. allowed_actions: reattempt, address_update, prepaid, rto. Actions not allowed are routed to the ops desk instead of being written to the TMS. languages: the bot only replies in these; others fall back to 'fallback_language'.",
+  "default": {
+    "tone": "friendly",
+    "allowed_actions": ["reattempt", "address_update", "prepaid", "rto"],
+    "languages": ["en", "hinglish", "hi", "ta"],
+    "fallback_language": "en",
+    "display_name": null
+  },
+  "brands": {
+    "Lenskart Lite": {"tone": "formal"},
+    "Wakefit": {"tone": "formal"},
+    "Bombay Shaving Co": {"display_name": "Bombay Shaving Company"},
+    "Sugar Cosmetics": {"display_name": "SUGAR Cosmetics"}
+  }
+}

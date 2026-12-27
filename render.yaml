@@ -1,0 +1,39 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec  (free plan, Docker)
+services:
+  - type: web
+    name: dellivery-ndr-rescue
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /healthz
+    envVars:
+      - key: EVAL_HOOKS_ENABLED
+        value: "true"
+      - key: TMS_BASE_URL
+        value: https://d2fx6o52qv8n2b.cloudfront.net
+      # Optional: a TMS sandbox key for the console's "Simulate NDR" / poller. Create one with
+      # curl -X POST $TMS_BASE_URL/v1/sandbox/tenants -H 'content-type: application/json' -d '{"name":"ndr-rescue"}'
+      - key: TMS_API_KEY
+        sync: false
+      - key: POLL_ENABLED
+        value: "false"
+      # The sandbox's POST /v1/sandbox/ndr gives every synthetic NDR the same phone number, so a customer-level
+      # opt-out would silence unrelated test shipments. Production default is "customer".
+      - key: OPT_OUT_SCOPE
+        value: shipment
+      - key: REMINDER_AFTER_S
+        value: "3600"
+      - key: HANDOFF_AFTER_S
+        value: "3600"
+      # Optional LLM fallback via OpenRouter's free model router. Leave empty to run fully deterministic.
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://openrouter.ai/api/v1
+      - key: LLM_MODEL
+        value: openrouter/free
+      # Optional: protect the ops console/API. If set, the console prompts for it.
+      - key: OPS_TOKEN
+        sync: false
+      - key: DB_PATH
+        value: /tmp/ndr_rescue.db
