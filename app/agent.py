@@ -250,15 +250,19 @@ async def _handle(conv: dict, text: str) -> list[str]:
     ndr = ndr_of(conv)
     draft = conv["draft"] or {}
     expecting_address = conv["reason_code"] == "ADDRESS_ISSUE" or draft.get("action") == "address_update"
-    p = nlu.parse(
+    rules = nlu.parse(
         text, expecting_address=expecting_address and conv["stage"] in (None, "address", "confirm"),
         expecting_pin=expecting_address and bool(draft.get("line1") or draft.get("bad_pin")),
         city=(ndr.get("address") or {}).get("city"),
     )
-    _record_inbound(conv, text, p.lang)
-    if p.lang:
-        save(conv, language=p.lang)
-    event(conv, "CUSTOMER_MESSAGE", {"intents": p.intents, "language": p.lang})
+    ai = None
+    if settings.llm_enabled and not rules.opt_out and conv["status"] not in ("opted_out", "writeback_pending") and conv["mode"] != "human":
+        ai = await _ask_ai(conv, ndr, rules)
+    p = _from_ai(rules, ai) if ai else rules
+    _record_inbound(conv, text, rules.lang)
+    if rules.lang:
+        save(conv, language=rules.lang)
+    event(conv, "CUSTOMER_MESSAGE", {"intents": p.intents, "language": rules.lang})
     out: list[str] = []
 
     status = conv["status"]
@@ -273,6 +277,9 @@ async def _handle(conv: dict, text: str) -> list[str]:
         save(conv, needs_attention=1)
         return [say(conv, render(conv, ndr, "writeback_pending"))]
     if status == "resolved":
+        reply = _ai_reply(conv, ndr, ai)
+        if reply:
+            return [say(conv, reply)]
         return _after_resolution(conv, ndr, p)
     if status == "closed":
         if conv.get("close_reason") != "abuse" or p.abuse or not (p.has_time or p.slot or p.has_address or p.prepaid or p.refuse):
@@ -297,22 +304,15 @@ async def _handle(conv: dict, text: str) -> list[str]:
         event(conv, "PROMISE_DECLINED", {"asked_for": "discount/refund"})
         return [say(conv, render(conv, ndr, "no_promise"))]
 
-    if not p.actionable or (p.off_topic and not (p.has_time or p.slot)):
-        if p.off_topic and settings.llm_enabled:
-            reply = await _llm_general_reply(conv, ndr, p)
-            if reply:
-                return [say(conv, reply)]
-        if not p.off_topic and settings.llm_enabled:
-            p = await _llm_enrich(conv, ndr, p)
-        if not p.actionable or p.off_topic:
+    if ai and ai["intent"] in llm.CONVERSATIONAL:
+        reply = _ai_reply(conv, ndr, ai)
+        if not reply:
             return _redirect(conv, ndr)
-
-    if p.opt_out:  # LLM may surface these
-        return await _opt_out(conv, ndr)
-    if p.abuse:
-        save(conv, status="closed", close_reason="abuse", stage=None)
-        event(conv, "CLOSED_POLITELY", {"reason": "abusive message", "write_back": False})
-        return [say(conv, render(conv, ndr, "abuse_close"))]
+        if conv["status"] == "awaiting_customer":
+            save(conv, status="in_progress")
+        return [say(conv, reply)]
+    if not p.actionable or (p.off_topic and not (p.has_time or p.slot)):
+        return _redirect(conv, ndr)
 
     new_info = p.has_time or p.slot or p.has_address or p.pincode or p.bad_pincode or p.refuse or p.prepaid or (p.landmark and draft.get("action") == "address_update")
     if conv["stage"] == "confirm" and draft.get("action") and not new_info:
@@ -342,18 +342,6 @@ async def _handle(conv: dict, text: str) -> list[str]:
     if action == "address_update":
         return await _collect_address(conv, ndr, p)
     return _collect_slot(conv, ndr, p)
-
-
-async def _llm_general_reply(conv: dict, ndr: dict, p: nlu.Parsed) -> str | None:
-    names = [(ndr.get("customer") or {}).get("name") or ""]
-    masked = mask_text(p.text, names)
-    reply = await llm.answer_general(masked, {"reason": conv["reason_code"]}, conv["id"])
-    event(conv, "LLM_GENERAL_REPLIED", {"replied": bool(reply), "masked_input_chars": len(masked)})
-    if reply and is_safe_outbound(reply):
-        return reply
-    if reply:
-        log.warning("blocked unsafe general LLM reply in %s", conv["id"])
-    return None
 
 
 def _choose_action(conv: dict, p: nlu.Parsed) -> str | None:
@@ -428,30 +416,89 @@ def _summary(conv: dict, ndr: dict, outcome: dict) -> str:
     return "-"
 
 
-async def _llm_enrich(conv: dict, ndr: dict, p: nlu.Parsed) -> nlu.Parsed:
+# ------------------------------------------------------------------ AI-first understanding
+_AI_FLAGS = {"refuse": "refuse", "prepaid": "prepaid", "discount_or_refund": "promise_request", "abuse": "abuse",
+             "opt_out": "opt_out", "human": "human", "confirm_yes": "yes", "confirm_no": "no"}
+
+
+def _pending_step(conv: dict) -> str:
+    draft = conv["draft"] or {}
+    action = draft.get("action")
+    if conv["status"] == "resolved":
+        return f"already resolved ({(conv.get('outcome') or {}).get('action')}); further changes go to the support desk"
+    if conv["stage"] == "confirm" and action:
+        return f"waiting for the customer to reply YES or NO to confirm the {action.replace('_', ' ')}"
+    if conv["stage"] == "address" or action == "address_update":
+        return "collecting the new delivery address: house number, street/area, a landmark and the 6-digit pincode"
+    if conv["stage"] == "slot" or action == "reattempt":
+        return "collecting a delivery day and a time slot (morning, afternoon or evening)"
+    return {
+        "COD_NOT_READY": "asking if they will keep the cash ready for a new delivery day/time, or prefer to pay online",
+        "CUSTOMER_REFUSED": "asking whether they still want the order (then a day and time) or want it returned",
+    }.get(conv["reason_code"], "collecting a delivery day and a time slot (morning, afternoon or evening)")
+
+
+async def _ask_ai(conv: dict, ndr: dict, rules: nlu.Parsed) -> dict | None:
     names = [(ndr.get("customer") or {}).get("name") or ""]
-    masked = mask_text(p.text, names)
-    res = await llm.classify(masked, {"reason": conv["reason_code"], "stage": conv.get("stage")}, conv["id"])
-    event(conv, "LLM_CLASSIFIED", {"result": res, "masked_input_chars": len(masked)})
-    if not res:
-        return p
-    intent = res.get("intent")
-    mapping = {"refuse": "refuse", "prepaid": "prepaid", "discount_or_refund": "promise_request", "abuse": "abuse",
-               "opt_out": "opt_out", "human": "human", "confirm_yes": "yes", "confirm_no": "no", "off_topic": "off_topic"}
-    if intent in mapping:
-        setattr(p, mapping[intent], True)
+    masked = mask_text(rules.text, names)
+    rows = get_db().all("SELECT direction, text FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 6", (conv["id"],))
+    history = [{"from": "customer" if r["direction"] == "in" else "assistant", "text": mask_text(r["text"], names)} for r in reversed(rows)]
+    draft = conv["draft"] or {}
+    state = {
+        "today": clock.today().strftime("%A, %d %b %Y"),
+        "last_delivery_day": i18n.fmt_date(_window_end(), "en"),
+        "brand": get_brand(conv.get("brand")).display_name,
+        "failure_reason": conv["reason_code"],
+        "pending_step": _pending_step(conv),
+        "draft": {k: draft[k] for k in ("action", "date", "slot") if draft.get(k)},
+    }
+    res = await llm.converse(masked, state, history, conv["id"])
+    if res:
+        event(conv, "LLM_UNDERSTOOD", {"intent": res["intent"], "replied": bool(res.get("reply")), "masked_input_chars": len(masked)})
+    else:
+        event(conv, "LLM_FALLBACK_TO_RULES", {"masked_input_chars": len(masked)})
+    return res
+
+
+def _from_ai(rules: nlu.Parsed, ai: dict) -> nlu.Parsed:
+    """The AI decides what the customer means; exact pincode/house numbers come from the rules (the AI only sees them masked)."""
+    p = nlu.Parsed(text=rules.text, lang=rules.lang)
+    p.opt_out = rules.opt_out  # STOP is always honoured, whatever the AI says
+    intent = ai["intent"]
+    if intent in _AI_FLAGS:
+        setattr(p, _AI_FLAGS[intent], True)
     if intent == "reschedule":
         p.want = True
-        if isinstance(res.get("day_offset"), int):
-            p.day_offset = res["day_offset"]
-        if isinstance(res.get("weekday"), int):
-            p.weekday = res["weekday"]
-        if res.get("slot") in ("morning", "afternoon", "evening"):
-            p.slot = res["slot"]
+        if type(ai.get("day_offset")) is int and 0 <= ai["day_offset"] <= 6:
+            p.day_offset = ai["day_offset"]
+        if type(ai.get("weekday")) is int and 0 <= ai["weekday"] <= 6:
+            p.weekday = ai["weekday"]
+        if ai.get("slot") in ("morning", "afternoon", "evening"):
+            p.slot = ai["slot"]
+        if not p.has_time:  # e.g. "30 Dec": the rules resolve absolute dates
+            p.day_offset, p.weekday, p.explicit_date, p.far_future = rules.day_offset, rules.weekday, rules.explicit_date, rules.far_future
+        p.slot = p.slot or rules.slot
     if intent == "address":
-        p.want = True
-    p.intents.append(f"llm:{intent}")
+        p.has_address = True
+        for f in ("pincode", "bad_pincode", "line1", "landmark"):
+            setattr(p, f, getattr(rules, f))
+    p.intents = [f"ai:{intent}"]
     return p
+
+
+_PLACEHOLDER = re.compile(r"\[(?:PHONE|EMAIL|HOUSE|NUM|KEY)\]")
+
+
+def _ai_reply(conv: dict, ndr: dict, ai: dict | None) -> str | None:
+    if not ai or ai["intent"] not in llm.CONVERSATIONAL or not ai.get("reply"):
+        return None
+    reply = ai["reply"].replace("[NAME]", _common(conv, ndr, lang_of(conv))["name"])
+    if _PLACEHOLDER.search(reply):
+        return None  # the AI only saw masked values; never send a placeholder to the customer
+    if not is_safe_outbound(reply):
+        event(conv, "SAFETY_BLOCKED", {"reason": "promise language in AI reply"})
+        return None
+    return reply
 
 
 # ------------------------------------------------------------------ re-attempt slot filling
