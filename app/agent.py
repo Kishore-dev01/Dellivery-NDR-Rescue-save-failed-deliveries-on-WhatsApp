@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 from datetime import date, timedelta
 
@@ -532,7 +533,9 @@ def _collect_slot(conv: dict, ndr: dict, p: nlu.Parsed) -> list[str]:
 async def _collect_address(conv: dict, ndr: dict, p: nlu.Parsed) -> list[str]:
     draft = dict(conv["draft"] or {}) if (conv["draft"] or {}).get("action") == "address_update" else {"action": "address_update"}
     if p.line1:
-        draft["line1"] = p.line1
+        draft["line1"], parsed_city = _split_address_city(p.line1)
+        if parsed_city:
+            draft["city"] = parsed_city
     if p.landmark:
         draft["landmark"] = p.landmark
     if p.has_address or p.line1 or p.landmark or p.pincode or p.bad_pincode:
@@ -566,7 +569,7 @@ async def _collect_address(conv: dict, ndr: dict, p: nlu.Parsed) -> list[str]:
         draft["asked_landmark"] = True
         save(conv, draft=draft, stage="address", status="in_progress")
         return [say(conv, render(conv, ndr, "ask.landmark"))]
-    draft["city"] = (ndr.get("address") or {}).get("city")
+    draft.setdefault("city", (ndr.get("address") or {}).get("city"))
     save(conv, draft=draft, stage="confirm", status="awaiting_confirmation")
     event(conv, "CONFIRMATION_REQUESTED", {"action": "address_update", "pincode": draft["pincode"]})
     lang = lang_of(conv)
@@ -581,6 +584,16 @@ def _pin_failure(conv: dict, ndr: dict, draft: dict, key: str, pin: str) -> list
     if n >= 3:
         return _handoff(conv, ndr, "pincode_failures")
     return [say(conv, render(conv, ndr, key, pin=pin))]
+
+
+def _split_address_city(line1: str) -> tuple[str, str | None]:
+    parts = [part.strip() for part in line1.split(",") if part.strip()]
+    if len(parts) < 3:
+        return line1, None
+    candidate = parts[-1]
+    if re.search(r"\d|\b(flat|house|plot|road|street|st|lane|gali|cross|main|sector|nagar|colony|layout)\b", candidate, re.I):
+        return line1, None
+    return ", ".join(parts[:-1]), candidate
 
 
 async def _check_pincode(conv: dict, pin: str) -> str:
