@@ -1,7 +1,8 @@
 """Customer-facing copy in English, Hinglish (Roman), Hindi (Devanagari) and Tamil (Tamil script).
 
-Every bot message comes from here. The LLM never writes customer text, which is how we guarantee
-no refund/discount/free-delivery promises. The copy deliberately avoids those words even when declining.
+Every templated bot message comes from here, including every read-back, confirmation and outcome. The LLM only writes
+replies to general questions and small talk, and those pass the same promise filter (safety.is_safe_outbound).
+The copy deliberately avoids refund/discount/free-delivery words even when declining.
 """
 from __future__ import annotations
 
