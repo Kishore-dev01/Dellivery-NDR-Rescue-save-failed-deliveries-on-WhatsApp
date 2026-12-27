@@ -298,6 +298,10 @@ async def _handle(conv: dict, text: str) -> list[str]:
         return [say(conv, render(conv, ndr, "no_promise"))]
 
     if not p.actionable or (p.off_topic and not (p.has_time or p.slot)):
+        if p.off_topic and settings.llm_enabled:
+            reply = await _llm_general_reply(conv, ndr, p)
+            if reply:
+                return [say(conv, reply)]
         if not p.off_topic and settings.llm_enabled:
             p = await _llm_enrich(conv, ndr, p)
         if not p.actionable or p.off_topic:
@@ -338,6 +342,18 @@ async def _handle(conv: dict, text: str) -> list[str]:
     if action == "address_update":
         return await _collect_address(conv, ndr, p)
     return _collect_slot(conv, ndr, p)
+
+
+async def _llm_general_reply(conv: dict, ndr: dict, p: nlu.Parsed) -> str | None:
+    names = [(ndr.get("customer") or {}).get("name") or ""]
+    masked = mask_text(p.text, names)
+    reply = await llm.answer_general(masked, {"reason": conv["reason_code"]}, conv["id"])
+    event(conv, "LLM_GENERAL_REPLIED", {"replied": bool(reply), "masked_input_chars": len(masked)})
+    if reply and is_safe_outbound(reply):
+        return reply
+    if reply:
+        log.warning("blocked unsafe general LLM reply in %s", conv["id"])
+    return None
 
 
 def _choose_action(conv: dict, p: nlu.Parsed) -> str | None:
