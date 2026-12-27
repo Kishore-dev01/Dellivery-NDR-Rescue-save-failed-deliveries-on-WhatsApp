@@ -1,7 +1,8 @@
 """Deterministic multilingual understanding for NDR conversations (English, Hinglish, Hindi, Tamil).
 
-Rules, not a model: fast, free, auditable and testable. The LLM (if configured) is only consulted when
-these rules find nothing actionable, and only ever sees masked text.
+Rules, not a model: fast, free, auditable and testable. When an LLM is configured it decides the intent first
+(see llm.converse); these rules still supply exact pincodes/house numbers and STOP, and handle the whole message
+whenever the LLM is unavailable.
 """
 from __future__ import annotations
 
@@ -147,7 +148,7 @@ _YES_EMOJI = ("👍", "✅", "👌", "🙏")
 _OFF_TOPIC = _rx(
     r"\bcricket\b", r"\bmatch\b", r"\bscore\b", r"\bipl\b", r"\bfootball\b", r"\bweather\b", r"\bmausam\b", r"\bmovie\b",
     r"\bfilm\b", r"\bsong\b", r"\bjoke\b", r"\brecommend\w*", r"\bsuggest\w*", r"\bnews\b", r"\belection\b", r"\bjeet[aie]?\b",
-    r"\bwho won\b", r"\b(accha|acha|achha|best|good|nice)\s+(phone|mobile|laptop|tv|movie|restaurant)\b", r"\bwho are you\b", r"\bare you (a )?(bot|robot|human)\b", r"\bpoem\b", r"\bstock\b", r"\bhoroscope\b",
+    r"\bwho won\b", r"\b(accha|acha|achha|best|good|nice)\s+(phone|mobile|laptop|tv|movie|restaurant)\b", r"\bwho are you\b", r"\bare you (a )?(bot|robot|human|ai)\b", r"\bare (u|you) ai\b", r"\bis this (an? )?ai\b", r"\bai assistant\b", r"\bpoem\b", r"\bstock\b", r"\bhoroscope\b",
     r"मैच", r"क्रिकेट", r"जीता", r"मौसम", r"फिल्म", r"गाना", r"चुटकुला",
     r"மேட்ச", r"கிரிக்கெட", r"ஜெயித்த", r"வானிலை", r"படம்", r"பாட்டு",
 )
